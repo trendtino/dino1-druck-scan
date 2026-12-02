@@ -255,8 +255,8 @@ function Schreibe-Log($text) {
 # Tray-Menue "Ueber", bei "Nach Updates suchen" und im Log angezeigt.
 # (Ein Update wird auch ohne Hochzaehlen erkannt; die Nummer dient nur der
 # Uebersicht, welcher PC welchen Stand hat.)
-$script:WatcherVersion      = "Cloud 52"
-$script:WatcherVersionDatum = "26.11.2026"
+$script:WatcherVersion      = "Cloud 53"
+$script:WatcherVersionDatum = "02.12.2026"
 
 # ======================= STANDARDWERTE FUER NEUERE EINSTELLUNGEN =======================
 # Bei einem automatischen Update bleibt der Abschnitt KONFIGURATION dieses
@@ -679,30 +679,35 @@ function Get-ShopBasis {
 # Unterordner des Shop-Ordners (relativ, bis 3 Ebenen) fuer die Auswahl beim Erfassen
 function Hole-ShopUnterordner {
     $liste = New-Object System.Collections.Generic.List[string]
-    if ([string]::IsNullOrWhiteSpace($ShopOrdner)) { return ,@() }
+    if ([string]::IsNullOrWhiteSpace($ShopOrdner)) { Schreibe-Log "Ordner im Shop: kein Shop-Ordner eingetragen."; return @() }
     try { [void](Av-OrdnerAusCloud $ShopOrdner.Trim().TrimEnd([char]92)) } catch {}
     $basis = Get-ShopBasis
-    if (-not [System.IO.Directory]::Exists($basis)) { return ,@() }
+    if (-not [System.IO.Directory]::Exists($basis)) { Schreibe-Log "Ordner im Shop: '$basis' gibt es auf diesem PC nicht."; return @() }
     if ($basis -ine $ShopOrdner.Trim().TrimEnd([char]92)) { try { [void](Av-OrdnerAusCloud $basis) } catch {} }
     $kasse = ""; try { if ($KassenOrdner -and $KassenOrdner.Trim() -ne "-") { $kasse = $KassenOrdner.Trim().TrimEnd([char]92) } } catch {}
-    $sammle = $null
-    $sammle = {
-        param($dir, $tiefe)
-        if ($liste.Count -ge 400) { return }
+    # Tiefe zuerst, alphabetisch: Stapel mit (Pfad, Tiefe)
+    $stapel = New-Object System.Collections.Stack
+    $stapel.Push(@($basis, 0))
+    while ($stapel.Count -gt 0 -and $liste.Count -lt 400) {
+        $eintrag = $stapel.Pop()
+        $dir = [string]$eintrag[0]; $tiefe = [int]$eintrag[1]
+        if ($tiefe -gt 0) { [void]$liste.Add($dir.Substring($basis.Length + 1)) }
+        if ($tiefe -ge 3) { continue }
         $kinder = @()
-        try { $kinder = @([System.IO.Directory]::GetDirectories($dir) | Sort-Object) } catch { return }
+        try { $kinder = @([System.IO.Directory]::GetDirectories($dir) | Sort-Object -Descending) } catch { continue }
         foreach ($k in $kinder) {
             $n = [System.IO.Path]::GetFileName($k)
             if ($n -ieq "DiNo1-Druck-Scan" -or $n -ieq $script:WarteOrdnerName -or $n.StartsWith(".")) { continue }
             if ($kasse -and $k.TrimEnd([char]92) -ieq $kasse) { continue }
-            if ($tiefe -eq 1 -and $n -match '^(Kasse|Vertr)') { continue }   # bleiben unberuehrt
-            try { if (([System.IO.File]::GetAttributes($k) -band [System.IO.FileAttributes]::Hidden) -ne 0) { continue } } catch {}
-            [void]$liste.Add($k.Substring($basis.Length + 1))
-            if ($tiefe -lt 3) { & $sammle $k ($tiefe + 1) }
+            if ($tiefe -eq 0 -and $n -match '^(Kasse|Vertr)') { continue }   # bleiben unberuehrt
+            $versteckt = $false
+            try { $versteckt = ((([int][System.IO.File]::GetAttributes($k)) -band 2) -ne 0) } catch {}
+            if ($versteckt) { continue }
+            $stapel.Push(@($k, ($tiefe + 1)))
         }
     }
-    & $sammle $basis 1
-    return ,$liste.ToArray()
+    Schreibe-Log "Ordner im Shop: $($liste.Count) Unterordner unter '$basis'."
+    return $liste.ToArray()
 }
 
 # Shop-PCs: Dateien aus Mitarbeiter-Ordnern (und allem ausserhalb des Shop-Ordners)
