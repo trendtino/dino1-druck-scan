@@ -255,7 +255,7 @@ function Schreibe-Log($text) {
 # Tray-Menue "Ueber", bei "Nach Updates suchen" und im Log angezeigt.
 # (Ein Update wird auch ohne Hochzaehlen erkannt; die Nummer dient nur der
 # Uebersicht, welcher PC welchen Stand hat.)
-$script:WatcherVersion      = "Cloud 53"
+$script:WatcherVersion      = "Cloud 54"
 $script:WatcherVersionDatum = "02.12.2026"
 
 # ======================= STANDARDWERTE FUER NEUERE EINSTELLUNGEN =======================
@@ -1202,7 +1202,9 @@ function Zeige-Erfassungsdialog($dateiname, $dateipfad, $vorschau) {
     $cmbShopOrd.DropDownStyle = "DropDownList"
     $cmbShopOrd.Visible = $false
     [void]$cmbShopOrd.Items.Add($script:ShopScanOrdnerName)
-    foreach ($u in @(Hole-ShopUnterordner)) { if ($u -ine $script:ShopScanOrdnerName) { [void]$cmbShopOrd.Items.Add($u) } }
+    foreach ($u in @(Hole-ShopUnterordner | ForEach-Object { $_ } | ForEach-Object { $_ })) {
+        if ($u -is [string] -and $u -and $u -ine $script:ShopScanOrdnerName) { [void]$cmbShopOrd.Items.Add($u) }
+    }
     $cmbShopOrd.SelectedIndex = 0
     $form.Controls.Add($cmbShopOrd)
     $y += 35
