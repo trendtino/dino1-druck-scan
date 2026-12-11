@@ -255,8 +255,8 @@ function Schreibe-Log($text) {
 # Tray-Menue "Ueber", bei "Nach Updates suchen" und im Log angezeigt.
 # (Ein Update wird auch ohne Hochzaehlen erkannt; die Nummer dient nur der
 # Uebersicht, welcher PC welchen Stand hat.)
-$script:WatcherVersion      = "Cloud 54"
-$script:WatcherVersionDatum = "02.12.2026"
+$script:WatcherVersion      = "Cloud 55"
+$script:WatcherVersionDatum = "11.12.2026"
 
 # ======================= STANDARDWERTE FUER NEUERE EINSTELLUNGEN =======================
 # Bei einem automatischen Update bleibt der Abschnitt KONFIGURATION dieses
@@ -5715,6 +5715,8 @@ $script:EinzelteileOrdnerName = "Einzelteile"
 $script:WarteOrdnerName = "Teile_warten"
 $script:WarteListeDatei = Join-Path $script:DatenOrdner "Teile_warten_Ordner.txt"
 $script:WarteLetzterCheck = [DateTime]::MinValue
+# So lange wartet ein Teil hoechstens auf weitere Teile, dann wird es normal abgelegt
+$script:WarteMinutenMax = 10
 $script:ZusammenKandidaten = @{}
 $script:ZahlWoerter = @{ "eins" = 1; "ein" = 1; "zwei" = 2; "drei" = 3; "vier" = 4; "fuenf" = 5; "sechs" = 6; "sieben" = 7; "acht" = 8; "neun" = 9; "zehn" = 10 }
 $script:ZahlWoerter[("f" + [char]0x00FC + "nf")] = 5
@@ -5840,31 +5842,59 @@ function Merke-WarteOrdner($ordner) {
     } catch {}
 }
 
-# Alle 5 Minuten: liegengebliebene Teile (z. B. nach Neustart) wieder einplanen
+# Alle 5 Minuten: liegengebliebene Teile (z. B. nach Neustart) wieder einplanen.
+# Alle 30 Minuten zusaetzlich alle "Teile_warten"-Ordner in den eigenen Ablage-
+# ordnern suchen (auch solche, die nicht in der Liste stehen).
+$script:WarteSucheLetzte = [DateTime]::MinValue
 function Pruefe-WarteOrdner {
     if (((Get-Date) - $script:WarteLetzterCheck).TotalMinutes -lt 5) { return }
     $script:WarteLetzterCheck = Get-Date
     try {
-        if (-not (Test-Path $script:WarteListeDatei)) { return }
-        foreach ($ordner in @([System.IO.File]::ReadAllLines($script:WarteListeDatei, [System.Text.Encoding]::UTF8))) {
-            if (-not $ordner.Trim()) { continue }
+        $liste = New-Object System.Collections.Generic.List[string]
+        if (Test-Path -LiteralPath $script:WarteListeDatei) {
+            foreach ($z in @([System.IO.File]::ReadAllLines($script:WarteListeDatei, [System.Text.Encoding]::UTF8))) { if ($z.Trim() -and -not $liste.Contains($z.Trim())) { [void]$liste.Add($z.Trim()) } }
+        }
+        $anzahlVorher = $liste.Count
+        if (((Get-Date) - $script:WarteSucheLetzte).TotalMinutes -ge 30) {
+            $script:WarteSucheLetzte = Get-Date
+            $basen = @()
+            try { foreach ($k in @($MitarbeiterOrdner.Keys)) { $basen += (Join-Path $ZielBasis ([string]$MitarbeiterOrdner[$k])) } } catch {}
+            if ($ShopOrdner) { $basen += [string]$ShopOrdner }
+            if ($LokalerOrdner) { $basen += [string]$LokalerOrdner }
+            foreach ($b in $basen) {
+                if (-not $b -or -not (Test-Path -LiteralPath $b)) { continue }
+                foreach ($d in @(Get-ChildItem -LiteralPath $b -Directory -Recurse -Depth 3 -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ieq $script:WarteOrdnerName })) {
+                    $o = $d.Parent.FullName
+                    if (-not $liste.Contains($o)) { [void]$liste.Add($o) }
+                }
+            }
+        }
+        $bleibt = New-Object System.Collections.Generic.List[string]
+        foreach ($ordner in $liste) {
             $warte = Join-Path $ordner $script:WarteOrdnerName
-            foreach ($f in @(Get-ChildItem -Path $warte -Filter "*.pdf" -File -ErrorAction SilentlyContinue)) {
+            if (-not (Test-Path -LiteralPath $warte)) { continue }
+            [void]$bleibt.Add($ordner)
+            foreach ($f in @(Get-ChildItem -LiteralPath $warte -Filter "*.pdf" -File -Force -ErrorAction SilentlyContinue)) {
                 $t = Zerlege-TeilName $f.BaseName
                 $schluessel = if ($t) { $t.Schluessel } else { "?" + $f.BaseName.ToLowerInvariant() }
                 $k = $ordner + "|" + $schluessel
                 if (-not $script:ZusammenKandidaten.ContainsKey($k)) {
-                    $script:ZusammenKandidaten[$k] = @{ Ordner = $ordner; Schluessel = $schluessel; Zeit = (Get-Date).AddMinutes(-3) }
+                    # schon lange da (z. B. nach Neustart): gleich pruefen und ggf. freigeben
+                    $zeit = if ($f.LastWriteTime -lt (Get-Date).AddMinutes(-$script:WarteMinutenMax)) { (Get-Date).AddMinutes(-$script:WarteMinutenMax) } else { (Get-Date).AddMinutes(-3) }
+                    $script:ZusammenKandidaten[$k] = @{ Ordner = $ordner; Schluessel = $schluessel; Zeit = $zeit }
                 }
             }
         }
-    } catch {}
+        if ($bleibt.Count -ne $anzahlVorher -or $liste.Count -ne $bleibt.Count) {
+            [System.IO.File]::WriteAllLines($script:WarteListeDatei, [string[]]$bleibt.ToArray(), (New-Object System.Text.UTF8Encoding($false)))
+        }
+    } catch { Schreibe-Log "Teile_warten pruefen: $($_.Exception.Message)" }
 }
 
 # Teile aus "Teile_warten" in den eigentlichen Ordner schieben (fuer Provitra)
 function Gib-WarteteileFrei($ordner, $schluessel) {
     $warte = Join-Path $ordner $script:WarteOrdnerName
-    foreach ($f in @(Get-ChildItem -Path $warte -Filter "*.pdf" -File -ErrorAction SilentlyContinue)) {
+    foreach ($f in @(Get-ChildItem -LiteralPath $warte -Filter "*.pdf" -File -Force -ErrorAction SilentlyContinue)) {
         $t = Zerlege-TeilName $f.BaseName
         $fs = if ($t) { $t.Schluessel } else { "?" + $f.BaseName.ToLowerInvariant() }
         if ($fs -ne $schluessel) { continue }
@@ -5873,7 +5903,7 @@ function Gib-WarteteileFrei($ordner, $schluessel) {
             Move-Item -LiteralPath $f.FullName -Destination $neu -ErrorAction Stop
             $abl = Ermittle-AblageFuerPfad $neu
             Merke-Verschiebung $f.FullName $neu $abl.Ziel $abl.Mitarbeiter ($f.BaseName -replace '^\d{4}-\d{2}-\d{2}_(\d{4}_)?', '')
-            Schreibe-Log "Teil ohne weitere Teile abgelegt: $neu"
+            Schreibe-Log "Teil ohne weitere Teile normal abgelegt: $neu"
         } catch {
             Schreibe-Log "FEHLER beim Ablegen von $($f.FullName): $($_.Exception.Message)"
         }
@@ -5895,14 +5925,15 @@ function Pruefe-AutoZusammenfuegen {
     if ($script:ZusammenKandidaten.Count -eq 0) { return }
     foreach ($k in @($script:ZusammenKandidaten.Keys)) {
         $c = $script:ZusammenKandidaten[$k]
-        if (((Get-Date) - $c.Zeit).TotalMinutes -lt 2) { continue }
-        $script:ZusammenKandidaten.Remove($k)
+        $minuten = ((Get-Date) - $c.Zeit).TotalMinutes
+        if ($minuten -lt 2) { continue }
         $zusammengefuegt = $false
+        $nochWarten = $false
         try {
             $teile = New-Object System.Collections.Generic.List[object]
             $teileOrdner = Join-Path $c.Ordner $script:EinzelteileOrdnerName
             foreach ($o in @($c.Ordner, $teileOrdner, (Join-Path $c.Ordner $script:WarteOrdnerName))) {
-                foreach ($f in @(Get-ChildItem -Path $o -Filter "*.pdf" -File -ErrorAction SilentlyContinue)) {
+                foreach ($f in @(Get-ChildItem -LiteralPath $o -Filter "*.pdf" -File -Force -ErrorAction SilentlyContinue)) {
                     $t = Zerlege-TeilName $f.BaseName
                     if ($t -and $t.Schluessel -eq $c.Schluessel) { [void]$teile.Add([PSCustomObject]@{ Pfad = $f.FullName; Nr = $t.Nr; Info = $t }) }
                 }
@@ -5912,7 +5943,11 @@ function Pruefe-AutoZusammenfuegen {
             foreach ($t in $teile) {
                 if (-not $jeNr.ContainsKey($t.Nr) -or (Split-Path (Split-Path $t.Pfad -Parent) -Leaf) -ine $script:EinzelteileOrdnerName) { $jeNr[$t.Nr] = $t }
             }
-            if ($jeNr.Count -lt 2 -or -not $jeNr.ContainsKey(1)) { continue }
+            if ($jeNr.Count -lt 2 -or -not $jeNr.ContainsKey(1)) {
+                # (frueher "continue" - damit wurde das Freigeben uebersprungen und Teile blieben fuer immer liegen)
+                if ($minuten -lt $script:WarteMinutenMax) { $nochWarten = $true }
+                throw "kein_zusammenfuegen"
+            }
             $sortiert = @($jeNr.Keys | Sort-Object | ForEach-Object { $jeNr[$_].Pfad })
             $erstes = $jeNr[1].Info
             $ziel = Get-EindeutigerZielpfad $c.Ordner (Sanitize-Dateiname ($erstes.Datum + $erstes.Name)) "pdf"
@@ -5920,9 +5955,11 @@ function Pruefe-AutoZusammenfuegen {
             $zusammengefuegt = $true
             $trayIcon.ShowBalloonTip(8000, "DiNo1 Cloud", "$($jeNr.Count) Teile zu '$([System.IO.Path]::GetFileName($ziel))' zusammengefuegt.", [System.Windows.Forms.ToolTipIcon]::Info)
         } catch {
-            Schreibe-Log "FEHLER beim automatischen Zusammenfuegen ($($c.Schluessel)): $($_.Exception.Message)"
+            if ("$($_.Exception.Message)" -ne "kein_zusammenfuegen") { Schreibe-Log "FEHLER beim automatischen Zusammenfuegen ($($c.Schluessel)): $($_.Exception.Message)" }
         }
-        # Nicht zusammengefuegt (nur ein Teil, kein Teil 1, Fehler): Teile trotzdem ablegen
+        if ($nochWarten) { continue }   # bis zu 10 Minuten auf weitere Teile warten
+        $script:ZusammenKandidaten.Remove($k)
+        # Nicht zusammengefuegt (nur ein Teil, kein Teil 1, Fehler): Teile als normales Dokument ablegen
         if (-not $zusammengefuegt) { Gib-WarteteileFrei $c.Ordner $c.Schluessel }
         Entferne-LeerenWarteOrdner $c.Ordner
     }
