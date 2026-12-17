@@ -255,7 +255,7 @@ function Schreibe-Log($text) {
 # Tray-Menue "Ueber", bei "Nach Updates suchen" und im Log angezeigt.
 # (Ein Update wird auch ohne Hochzaehlen erkannt; die Nummer dient nur der
 # Uebersicht, welcher PC welchen Stand hat.)
-$script:WatcherVersion      = "Cloud 57"
+$script:WatcherVersion      = "Cloud 58"
 $script:WatcherVersionDatum = "17.12.2026"
 
 # ======================= STANDARDWERTE FUER NEUERE EINSTELLUNGEN =======================
@@ -1117,7 +1117,7 @@ function Zeige-Erfassungsdialog($dateiname, $dateipfad, $vorschau) {
     $form.Add_Load({ Setze-Design $this })
     $form.Text = "Dokument erfassen - $dateiname ($StandortName)"
     $mitBild = ($null -ne $vorschau -and $null -ne $vorschau.Bild)
-    $form.Size = New-Object System.Drawing.Size($(if ($mitBild) { 730 } else { 480 }), 340)
+    $form.Size = New-Object System.Drawing.Size($(if ($mitBild) { 730 } else { 480 }), 385)
     $form.StartPosition = "CenterScreen"
     $form.FormBorderStyle = "FixedDialog"
     $form.MaximizeBox = $false
@@ -1311,6 +1311,22 @@ function Zeige-Erfassungsdialog($dateiname, $dateipfad, $vorschau) {
     $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $form.Controls.Add($btnCancel)
 
+    # Verwerfen: Dokument wird nicht abgelegt (Fehldruck usw.). Es kommt 30 Tage in den
+    # Ordner "Verworfen" auf diesem PC und kann von dort zurueckgeholt werden.
+    $btnVerwerfen = New-Object System.Windows.Forms.Button
+    $btnVerwerfen.Text = "Verwerfen"
+    $btnVerwerfen.Size = New-Object System.Drawing.Size(100, 30)
+    $btnVerwerfen.Location = New-Object System.Drawing.Point(15, ($y + 40))
+    $btnVerwerfen.ForeColor = [System.Drawing.Color]::FromArgb(196, 43, 28)
+    $btnVerwerfen.DialogResult = [System.Windows.Forms.DialogResult]::Abort
+    $btnVerwerfen.Add_Click({
+        $a = [System.Windows.Forms.MessageBox]::Show($form, "Dieses Dokument verwerfen? Es wird NICHT abgelegt.`n`n(Es bleibt 30 Tage auf diesem PC im Ordner 'Verworfen' und kann von dort zurueckgeholt werden.)", "Verwerfen", "YesNo", "Warning")
+        if ($a -ne "Yes") { $form.DialogResult = [System.Windows.Forms.DialogResult]::None }
+    })
+    if (-not $tip) { $tip = New-Object System.Windows.Forms.ToolTip }
+    $tip.SetToolTip($btnVerwerfen, "Fehldruck o. ae.: nicht ablegen")
+    $form.Controls.Add($btnVerwerfen)
+
     $form.AcceptButton = $btnOK
     $form.CancelButton = $btnCancel
 
@@ -1381,6 +1397,8 @@ function Zeige-Erfassungsdialog($dateiname, $dateipfad, $vorschau) {
             Kunde       = $bezeichnung
             Datum       = $dtpDatum.Value.ToString("yyyy-MM-dd")
         }
+    } elseif ($ergebnis -eq [System.Windows.Forms.DialogResult]::Abort) {
+        return [PSCustomObject]@{ Ziel = "Verwerfen" }
     } else {
         return $null
     }
@@ -3083,6 +3101,24 @@ function Verarbeite-Ablage {
                     Schreibe-Log "Uebersprungen: $($datei.Name) (konnte nicht verschoben werden: $($_.Exception.Message))"
                     [void]$bekannteDateien.Add($dateiSchluessel)
                 }
+                continue
+            }
+
+            if ($eingabe.Ziel -eq "Verwerfen") {
+                try {
+                    $verworfen = Join-Path (Split-Path $UebersprungenOrdner -Parent) "Verworfen"
+                    if (-not (Test-Path -LiteralPath $verworfen)) { New-Item -ItemType Directory -Force -Path $verworfen | Out-Null }
+                    # aelter als 30 Tage endgueltig weg
+                    Get-ChildItem -LiteralPath $verworfen -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } | Remove-Item -Force -ErrorAction SilentlyContinue
+                    $vZiel = Join-Path $verworfen ((Get-Date -Format 'yyyy-MM-dd_HHmmss_') + $datei.Name)
+                    Move-Item -LiteralPath $datei.FullName -Destination $vZiel -ErrorAction Stop
+                    (Get-Item -LiteralPath $vZiel).LastWriteTime = Get-Date
+                    Schreibe-Log "Verworfen (nicht abgelegt): $vZiel"
+                } catch {
+                    Schreibe-Log "Verwerfen fehlgeschlagen fuer $($datei.Name): $($_.Exception.Message)"
+                    [void]$bekannteDateien.Add($dateiSchluessel)
+                }
+                Remove-Item -Path (Get-OcrTextDatei $datei.Name) -Force -ErrorAction SilentlyContinue
                 continue
             }
 
